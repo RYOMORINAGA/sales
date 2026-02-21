@@ -124,6 +124,7 @@ class CompanyInfoExtractor:
                 header_text = cells[0].get_text(strip=True)
                 if self._is_address_keyword(header_text):
                     address_text = cells[1].get_text(strip=True)
+                    address_text = self._clean_address_text(address_text)
                     if self._looks_like_address(address_text):
                         postal = self._extract_postal_code(address_text)
                         return ExtractedAddress(
@@ -142,6 +143,7 @@ class CompanyInfoExtractor:
                 dt_text = dt.get_text(strip=True)
                 if self._is_address_keyword(dt_text):
                     address_text = dd.get_text(strip=True)
+                    address_text = self._clean_address_text(address_text)
                     if self._looks_like_address(address_text):
                         postal = self._extract_postal_code(address_text)
                         return ExtractedAddress(
@@ -155,6 +157,7 @@ class CompanyInfoExtractor:
         """<address>タグから住所を抽出する。"""
         for addr_tag in soup.find_all("address"):
             text = addr_tag.get_text(strip=True)
+            text = self._clean_address_text(text)
             if self._looks_like_address(text):
                 postal = self._extract_postal_code(text)
                 return ExtractedAddress(
@@ -173,8 +176,9 @@ class CompanyInfoExtractor:
         )
         match = pattern_postal.search(text)
         if match:
+            addr_text = self._clean_address_text(match.group(2).strip())
             return ExtractedAddress(
-                full_address=match.group(2).strip(),
+                full_address=addr_text,
                 postal_code=match.group(1),
                 source="regex",
             )
@@ -230,7 +234,7 @@ class CompanyInfoExtractor:
                     title, name = self._parse_representative_text(
                         header_text, value_text
                     )
-                    if name:
+                    if name and self._is_valid_person_name(name):
                         return ExtractedRepresentative(
                             name=name,
                             title=title or None,
@@ -251,7 +255,7 @@ class CompanyInfoExtractor:
                     title, name = self._parse_representative_text(
                         dt_text, value_text
                     )
-                    if name:
+                    if name and self._is_valid_person_name(name):
                         return ExtractedRepresentative(
                             name=name,
                             title=title or None,
@@ -406,6 +410,12 @@ class CompanyInfoExtractor:
 
     def _is_representative_keyword(self, text: str) -> bool:
         """テキストが代表者関連キーワードを含むか判定する。"""
+        # ナビゲーションリンクを除外
+        exclude_phrases = [
+            "挨拶", "メッセージ", "紹介", "一覧", "View", "詳しく",
+        ]
+        if any(ex in text for ex in exclude_phrases):
+            return False
         return any(kw in text for kw in config.REPRESENTATIVE_KEYWORDS)
 
     def _looks_like_address(self, text: str) -> bool:
@@ -426,3 +436,61 @@ class CompanyInfoExtractor:
         if match:
             return match.group(1).replace("ー", "-").replace("−", "-")
         return None
+
+    def _is_valid_person_name(self, name: str) -> bool:
+        """テキストが人名として妥当か判定する。"""
+        if not name:
+            return False
+
+        # 明らかに人名でないパターンを除外
+        invalid_patterns = [
+            "詳しく", "もっと見る", "View", "More", "挨拶", "メッセージ",
+            "こちら", "ページ", "サイト", "トップ", "一覧", "紹介",
+            "会社", "株式", "事業", "サービス", "お問い合わせ",
+        ]
+        for pattern in invalid_patterns:
+            if pattern in name:
+                return False
+
+        # 名前の長さチェック（2〜15文字）
+        clean_name = re.sub(r"[\s\u3000（()）]+", "", name)
+        if len(clean_name) < 2 or len(clean_name) > 15:
+            return False
+
+        # 漢字を含むか（日本人名の基本条件）
+        if not re.search(r"[\u4e00-\u9fff]", name):
+            return False
+
+        return True
+
+    def _clean_address_text(self, text: str) -> str:
+        """住所テキストから不要な付帯情報を除去する。"""
+        if not text:
+            return text
+
+        # 改行やタブで分割し、住所を含む最初の部分のみ取得
+        lines = re.split(r"[\n\r\t]+", text)
+        if lines:
+            # 住所を含む行を探す
+            for line in lines:
+                line = line.strip()
+                if self._looks_like_address(line):
+                    text = line
+                    break
+
+        # よくある付帯テキストを除去
+        remove_patterns = [
+            r"アクセス(マップ)?",
+            r"地図(を見る|はこちら)?",
+            r"MAP",
+            r"Google\s*Map.*",
+            r"エラーが発生しました.*",
+            r"JavaScript.*",
+            r"マップを開く",
+            r"本社オフィス",
+            r"本社\s*[:：]?\s*(?=〒|[都道府県])",
+        ]
+        for pattern in remove_patterns:
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+
+        return text.strip()
